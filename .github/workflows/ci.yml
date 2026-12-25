@@ -1,0 +1,52 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch NuGet DLLs (no voice model download)
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $packageRoot = Join-Path $env:RUNNER_TEMP 'nuget-packages'
+          $depsDir = Join-Path $PWD 'deps'
+          New-Item -ItemType Directory -Force $packageRoot, $depsDir | Out-Null
+          $packages = @(
+            @('microsoft.ml.onnxruntime', '1.29.0'),
+            @('microsoft.ml.onnxruntime.managed', '1.29.0'),
+            @('system.memory', '4.5.5'),
+            @('system.buffers', '4.5.1'),
+            @('system.numerics.vectors', '4.5.0'),
+            @('system.runtime.compilerservices.unsafe', '4.5.3')
+          )
+          foreach ($package in $packages) {
+            $id = $package[0]; $version = $package[1]
+            $target = Join-Path $packageRoot "$id.$version.nupkg"
+            $uri = "https://api.nuget.org/v3-flatcontainer/$id/$version/$id.$version.nupkg"
+            Write-Output "Downloading NuGet package $id $version"
+            Invoke-WebRequest $uri -OutFile $target -TimeoutSec 300
+            $zip = [IO.Compression.ZipFile]::OpenRead($target)
+            try {
+              foreach ($entry in $zip.Entries) {
+                if ($entry.FullName -match '^(lib/netstandard2.0/.*\.dll|runtimes/win-x64/native/.*\.dll)$') {
+                  $dest = Join-Path $depsDir $entry.Name
+                  [IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $dest, $true)
+                }
+              }
+            } finally { $zip.Dispose() }
+          }
+          Get-ChildItem $depsDir -Filter *.dll | Select-Object -ExpandProperty Name
+      - name: Run build.ps1
+        run: |
+          ./build.ps1
+          if (!(Test-Path -LiteralPath './bin/XiaomiRemoteVoice.exe')) { throw 'Expected binary bin/XiaomiRemoteVoice.exe not produced' }
